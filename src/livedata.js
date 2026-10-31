@@ -16,6 +16,27 @@
 // (validated against an archived snapshot: beat 644499 -> transfer $0.000227)
 
 import { getPulseXPrice, TOKENS, PULSECHAIN_RPCS } from "./subgraph.js";
+import { getEthereumHexPrice } from "./onchain.js";
+
+// Snapshot fields the Ethereum collector attaches to the newest day only;
+// a day whose RPC or price read failed has none of them.
+const ETH_SNAPSHOT_KEYS = ["priceUV2UV3", "tshareRateHEX", "stakedHEX", "circulatingHEX"];
+
+/// The newest record, with each snapshot field it lacks taken from the
+/// newest older record that has one. Feed-day 2524 had no price and 2522
+/// no snapshot at all; serving them as-is put zeros in /livedata.
+function newestFilled(records) {
+  const [head, ...older] = (records ?? []).filter(Boolean);
+  if (!head) return null;
+  const out = { ...head };
+  for (const k of ETH_SNAPSHOT_KEYS) {
+    if (!(out[k] > 0)) {
+      const donor = older.find((r) => r[k] > 0);
+      if (donor) out[k] = donor[k];
+    }
+  }
+  return out;
+}
 
 async function getPulsechainGasWei() {
   for (const rpc of PULSECHAIN_RPCS) {
@@ -34,12 +55,15 @@ async function getPulsechainGasWei() {
 
 /// Map a chain's newest daily record onto livedata-style keys.
 /// `suffix` is "_Pulsechain" or "" (Ethereum uses unsuffixed keys upstream).
-function statsKeys(rec, suffix, price) {
+/// `tshareFromPrice` values the T-share at `price` rather than the record's
+/// daily tshareRateUSD, so a live price and its T-share price agree.
+function statsKeys(rec, suffix, price, tshareFromPrice = false) {
   if (!rec) return {};
   const p = price ?? rec.pricePulseX ?? rec.priceUV2UV3 ?? 0;
   const out = {};
   out[`price${suffix}`] = p;
-  out[`tsharePrice${suffix}`] = rec.tshareRateUSD ?? (rec.tshareRateHEX && p ? rec.tshareRateHEX * p : 0);
+  out[`tsharePrice${suffix}`] = (tshareFromPrice ? undefined : rec.tshareRateUSD)
+    ?? (rec.tshareRateHEX && p ? parseFloat((rec.tshareRateHEX * p).toFixed(4)) : 0);
   out[`tshareRateHEX${suffix}`] = rec.tshareRateHEX ?? 0;
   out[`payoutPerTshare${suffix}`] = rec.payoutPerTshareHEX ?? 0;
   out[`stakedHEX${suffix}`] = rec.stakedHEX ?? 0;
@@ -48,21 +72,24 @@ function statsKeys(rec, suffix, price) {
   return out;
 }
 
-/// Build the full livedata snapshot. `plsPrev`/`ethPrev` are the newest daily
-/// records from the two feeds (may be null; their keys are then omitted).
-export async function buildLiveData(plsPrev, ethPrev) {
-  const [gasWei, priceHEX, pricePLS, pricePLSX, priceINC] = await Promise.all([
+/// Build the full livedata snapshot. `plsPrev` is the newest PulseChain daily
+/// record; `ethRecent` the newest few Ethereum records, newest first (either
+/// may be empty; their keys are then omitted). Ethereum HEX is priced live,
+/// like pHEX, falling back to the newest stored day that has a price.
+export async function buildLiveData(plsPrev, ethRecent) {
+  const [gasWei, priceHEX, pricePLS, pricePLSX, priceINC, priceEHEX] = await Promise.all([
     getPulsechainGasWei(),
     getPulseXPrice(TOKENS.HEX),
     getPulseXPrice(TOKENS.WPLS),
     getPulseXPrice(TOKENS.PLSX),
     getPulseXPrice(TOKENS.INC),
+    getEthereumHexPrice(),
   ]);
 
   const out = {
     generatedAt: new Date().toISOString(),
     _mirror: true,
-    ...statsKeys(ethPrev, "", undefined),
+    ...statsKeys(newestFilled(ethRecent), "", priceEHEX, true),
     ...statsKeys(plsPrev, "_Pulsechain", priceHEX),
   };
 

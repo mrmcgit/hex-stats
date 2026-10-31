@@ -129,14 +129,45 @@ async function readNewestRecord(env, feedKey) {
   try { return JSON.parse(head.slice(1, end + 1)); } catch { return null; }
 }
 
+/// The newest `n` records of a flat-record feed (Ethereum: no nested objects),
+/// parsed from its first 16 KB. Read as a stream, so the ~1 MB rest of the
+/// feed is never fetched or decoded.
+async function readNewestRecords(env, feedKey, n) {
+  const stream = await env.FEED.get(feedKey, { type: "stream" });
+  if (!stream) return [];
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+  let head = "";
+  while (head.length < 16384) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    head += decoder.decode(value, { stream: true });
+  }
+  await reader.cancel();
+  head = head.trimStart();
+  if (!head.startsWith("[")) return [];
+  const out = [];
+  let start = 1;
+  while (out.length < n) {
+    const end = head.indexOf("}", start);
+    if (end < 0) break;
+    try { out.push(JSON.parse(head.slice(start, end + 1))); } catch { break; }
+    start = end + 2; // past "},"
+  }
+  return out;
+}
+
 /// Rebuild the synthesized /livedata snapshot from live gas/prices and the
 /// newest record of each chain's feed.
 async function refreshLiveData(env) {
   const pls = await readMeta(env, PULSECHAIN_META);
   const eth = await readMeta(env, ETHEREUM_META);
   const plsPrev = pls.prev ?? await readNewestRecord(env, PULSECHAIN_FEED);
-  const ethPrev = eth.prev ?? await readNewestRecord(env, ETHEREUM_FEED);
-  const snapshot = await buildLiveData(plsPrev, ethPrev);
+  // Several Ethereum days, so a field the newest lacks can come from an older
+  // one (newestFilled in livedata.js).
+  const ethRecent = await readNewestRecords(env, ETHEREUM_FEED, 5);
+  if (eth.prev && ethRecent[0]?.currentDay !== eth.prev.currentDay) ethRecent.unshift(eth.prev);
+  const snapshot = await buildLiveData(plsPrev, ethRecent);
   await env.FEED.put(LIVEDATA, JSON.stringify(snapshot));
   return snapshot;
 }
