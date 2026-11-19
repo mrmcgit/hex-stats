@@ -8,7 +8,8 @@ export const PULSEX_SUBGRAPH_PULSECHAIN =
 export const PULSECHAIN_RPCS = [
   "https://rpc.pulsechain.com",
   "https://pulsechain-rpc.publicnode.com",
-  "https://rpc-pulsechain.g4mm4.io",
+  // Replaced rpc-pulsechain.g4mm4.io, which goes offline for good on 2026-11-21.
+  "https://rpc.pulsechainrpc.com",
 ];
 
 // HEX contract (same address on Ethereum and PulseChain)
