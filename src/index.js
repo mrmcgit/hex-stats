@@ -21,6 +21,7 @@ import { collectIfNewDay, collectEthereumSince } from "./collector.js";
 import { buildLiveData } from "./livedata.js";
 import { servePriceHistory } from "./pricehistory.js";
 import { serveBurns, runBurnCollection } from "./burns.js";
+import { serveBurnValue, runBurnValueCollection } from "./burnvalue.js";
 import { serveHolders, collectHolders } from "./holders.js";
 
 const PULSECHAIN_FEED = "fulldatapulsechain.json";
@@ -293,6 +294,14 @@ export default {
       console.error("cron burns failed:", e.message);
     }
     try {
+      // Yesterday's burn-address balances in dollars. One explorer lookup, one
+      // archive eth_call and two subgraph queries, once a day; no-ops otherwise.
+      const result = await runBurnValueCollection(env);
+      console.log("cron burnvalue:", JSON.stringify(result).slice(0, 300));
+    } catch (e) {
+      console.error("cron burnvalue failed:", e.message);
+    }
+    try {
       // Holder counts have no history to backfill, so every missed run is a
       // permanent hole. Runs hourly and overwrites the same day's row, which
       // means a single failed hour costs nothing.
@@ -370,6 +379,14 @@ export default {
         // day, so this is about as cacheable as a feed gets.
         return cached(request, ctx, async () => {
           const result = await serveBurns(env, url);
+          if (result.error) return json({ error: result.error }, result.status ?? 400);
+          return json(result, 200, { "Cache-Control": "public, max-age=3600" });
+        });
+      }
+      if (path === "/burnvalue") {
+        // Same shape of cost as /burns: one new row a day, edge-cached for an hour.
+        return cached(request, ctx, async () => {
+          const result = await serveBurnValue(env, url);
           if (result.error) return json({ error: result.error }, result.status ?? 400);
           return json(result, 200, { "Cache-Control": "public, max-age=3600" });
         });
